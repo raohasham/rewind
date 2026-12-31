@@ -105,6 +105,7 @@ export class MemoryStore implements Store {
   private rows = new Map<string, Recording>();
   constructor(private capacity = 200) {}
   async put(row: Recording) {
+    if (this.rows.has(row.id)) return;
     this.rows.set(row.id, structuredClone(row));
     if (this.rows.size > this.capacity) this.rows.delete(this.rows.keys().next().value!);
   }

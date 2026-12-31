@@ -55,3 +55,11 @@ test('console requires auth and rejects arbitrary modules, invalid filters and n
   });
   assert.deepEqual((await diff.json()).changes, []);
 });
+
+test('MemoryStore preserves the first recording for a duplicate ID like Postgres', async () => {
+  const store = new MemoryStore();
+  const row = sample();
+  await store.put(row);
+  await store.put({ ...row, path: '/retry' });
+  assert.deepEqual(await store.get(row.id), row);
+});
