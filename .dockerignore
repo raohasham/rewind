@@ -1,0 +1,6 @@
+*
+!src/
+!web/
+!example/
+!tsconfig*.json
+!package*.json

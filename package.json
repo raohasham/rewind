@@ -1,0 +1,67 @@
+{
+  "name": "@rewind-api/express",
+  "version": "0.1.0",
+  "description": "Record, inspect and replay Express requests with PostgreSQL and fetch fixtures",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js"
+    },
+    "./console": {
+      "types": "./dist/src/console.d.ts",
+      "import": "./dist/src/console.js"
+    }
+  },
+  "bin": {
+    "rewind": "dist/src/cli.js"
+  },
+  "files": [
+    "dist/src",
+    "dist/web"
+  ],
+  "repository": "github:raohasham/rewind",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && vite build web --outDir ../dist/web --emptyOutDir",
+    "check": "tsc -p tsconfig.build.json && tsc --noEmit && prettier --check .",
+    "test": "tsc -p tsconfig.build.json && node --import tsx --test test/*.test.ts",
+    "e2e": "npm run build && playwright test",
+    "demo": "node dist/example/demo.js",
+    "start": "node dist/src/cli.js serve",
+    "migrate": "node dist/src/cli.js migrate",
+    "format": "prettier --write .",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "@opentelemetry/api": "1.9.0",
+    "@types/express": "^5.0.6",
+    "express": "^5.3.0",
+    "express-rate-limit": "^8.7.6",
+    "helmet": "^9.0.0",
+    "light-my-request": "^7.0.3"
+  },
+  "devDependencies": {
+    "@fontsource-variable/inter": "^6.0.2",
+    "@fontsource/ibm-plex-mono": "^6.0.2",
+    "@opentelemetry/context-async-hooks": "^3.2.0",
+    "@opentelemetry/sdk-trace-base": "^2.12.2",
+    "@playwright/test": "^1.66.1",
+    "@types/node": "^22.20.8",
+    "@types/pg": "^8.23.1",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "lucide-react": "^1.98.0",
+    "prettier": "^3.10.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tsx": "^4.23.18",
+    "typescript": "5.9",
+    "vite": "^8.4.6"
+  },
+  "peerDependencies": {
+    "pg": "^8.12.0"
+  }
+}
