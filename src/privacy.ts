@@ -17,6 +17,7 @@ function visible(value: string) {
 }
 // Limit traversal before serialization. Never retain a prefix of a malformed or oversized body.
 export function snapshot(input: unknown, fields: string[]): Snapshot {
+  if (input === null) return { body: null, jsonNull: true };
   let remaining = MAX_BYTES;
   function visit(value: unknown, depth: number, enabled: boolean): Json {
     if (depth > 12 || --remaining < 0) throw new RangeError();
@@ -57,6 +58,10 @@ export function snapshot(input: unknown, fields: string[]): Snapshot {
     /* Fail closed for cyclic, unreadable or unbounded values. */
   }
   return { body: null, omitted: 'too large' };
+}
+
+export function capturedBody(value: Snapshot) {
+  return value.body === null && !value.jsonNull ? undefined : value.body;
 }
 
 export function parseBody(raw: string, type: string | undefined, fields: string[]): Snapshot {

@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import pg from 'pg';
 import inject from 'light-my-request';
-import { headers, parseBody, sqlInfo } from './privacy.js';
+import { capturedBody, headers, parseBody, sqlInfo } from './privacy.js';
 import { describeCall } from './http.js';
 import type { Recording, ResponseSnapshot } from './types.js';
 
@@ -60,13 +60,13 @@ async function run(record: Recording) {
       span.method !== info.method ||
       span.input.omitted ||
       info.input.omitted ||
-      !isDeepStrictEqual(JSON.parse(JSON.stringify(info.input.body)), span.input.body) ||
+      !isDeepStrictEqual(capturedBody(structuredClone(info.input)), capturedBody(span.input)) ||
       span.response.omitted
     )
       deny();
     if (span.error) throw new TypeError('Recorded fetch failed');
-    const { body, headers, status } = span.response;
-    return new Response(body === null ? null : JSON.stringify(body), { status, headers });
+    const { headers, status } = span.response;
+    return new Response(JSON.stringify(capturedBody(span.response)), { status, headers });
   };
   const { default: app } = await import(pathToFileURL(process.argv[2]!).href);
   const start = performance.now();
@@ -76,7 +76,7 @@ async function run(record: Recording) {
     headers: record.request.headers['content-type']
       ? { 'content-type': record.request.headers['content-type'] }
       : {},
-    payload: record.request.body === null ? undefined : JSON.stringify(record.request.body),
+    payload: JSON.stringify(capturedBody(record.request)),
   });
   if (violation) deny();
   const meta = headers(result.headers);

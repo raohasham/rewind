@@ -57,3 +57,51 @@ test('CLI compares an exported file offline without database credentials', async
   );
   assert.equal(JSON.parse(stdout).response.status, 402);
 });
+
+test('JSON null and empty bodies compare differently', () => {
+  const empty = { status: 200, headers: { 'content-type': 'application/json' }, body: null };
+  const literal = { ...empty, jsonNull: true as const };
+  assert.deepEqual(compare(empty, literal).changes, [
+    { path: '/body', before: undefined, after: null },
+  ]);
+});
+
+test('replay preserves JSON null through Express and fetch and detects missing input', async (t) => {
+  const { default: express } = await import('express');
+  const { MemoryStore, rewind } = await import('../dist/src/index.js');
+  const { listen } = await import('./helpers.js');
+  const endpoint = await listen(
+    t,
+    express().post('/', (_req, res) => res.json(null)),
+  );
+  const store = new MemoryStore();
+  const capture = rewind({
+    store,
+    fields: ['endpoint', 'requestNull', 'responseNull'],
+    captureExternalCalls: true,
+  });
+  const { default: handler } = await import(
+    new URL('./fixtures/null-body.mjs', import.meta.url).href
+  );
+  const app = express()
+    .use(express.json({ strict: false }))
+    .use(capture)
+    .use(handler);
+  const url = await listen(t, app);
+  const response = await fetch(url + '/probe?endpoint=' + encodeURIComponent(endpoint), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: 'null',
+  });
+  assert.deepEqual(await response.json(), { requestNull: true, responseNull: true });
+  await capture.close();
+  const row = (await store.get((await store.list({ limit: 1 }))[0]!.id))!;
+  const build = { version: 'baseline', module: 'test/fixtures/null-body.mjs' };
+  const result = await replay(row, build);
+  assert.deepEqual(result.changes, []);
+  assert.equal(result.unused, 0);
+  const [span] = row.spans;
+  assert.ok(span?.kind === 'http');
+  span.input = { body: null };
+  await assert.rejects(replay(row, build), /Blocked/);
+});
