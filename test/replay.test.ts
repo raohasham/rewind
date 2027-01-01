@@ -105,3 +105,31 @@ test('replay preserves JSON null through Express and fetch and detects missing i
   span.input = { body: null };
   await assert.rejects(replay(row, build), /Blocked/);
 });
+
+test('legacy HTTP recordings without the JSON null marker still replay as empty streams', async () => {
+  const row = sample();
+  row.path = '/probe?endpoint=https%3A%2F%2Fexample.invalid%2F';
+  row.request = { body: null, headers: {} };
+  row.fields = ['endpoint', 'requestNull', 'responseNull'];
+  row.spans = [
+    {
+      kind: 'http',
+      method: 'POST',
+      url: 'https://example.invalid/',
+      offset: 0,
+      duration: 1,
+      input: { body: null },
+      response: { status: 200, headers: { 'content-type': 'application/json' }, body: null },
+    },
+  ];
+  const build = { version: 'legacy', module: 'test/fixtures/null-body.mjs' };
+  const empty = await replay(row, build);
+  assert.equal(empty.response.status, 502);
+  assert.deepEqual(empty.response.body, { responseNull: false });
+  const [span] = row.spans;
+  assert.ok(span?.kind === 'http');
+  span.response.jsonNull = true;
+  const literal = await replay(row, build);
+  assert.equal(literal.response.status, 200);
+  assert.deepEqual(literal.response.body, { requestNull: false, responseNull: true });
+});

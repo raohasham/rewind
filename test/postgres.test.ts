@@ -81,6 +81,9 @@ test(
       row.spans.map((s) => s.kind),
       ['db', 'http'],
     );
+    await store.put({ ...row, path: '/retry', service: 'wrong-service' });
+    assert.deepEqual(await store.get(row.id), row);
+    assert.deepEqual(await store.list({ limit: 1, search: '/retry' }), []);
     const replayed = await replay(row, { version: 'local', module: 'test/fixtures/payment.mjs' });
     assert.deepEqual(replayed.changes, []);
     assert.equal(replayed.unused, 0);

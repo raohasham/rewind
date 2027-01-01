@@ -63,3 +63,20 @@ test('MemoryStore preserves the first recording for a duplicate ID like Postgres
   await store.put({ ...row, path: '/retry' });
   assert.deepEqual(await store.get(row.id), row);
 });
+
+test('a retry does not change search results or the in-memory eviction order', async () => {
+  const store = new MemoryStore(2);
+  const first = sample(0);
+  const second = sample(1);
+  const third = sample(2);
+  await store.put(first);
+  await store.put(second);
+  await store.put({ ...first, path: '/retry', service: 'wrong-service' });
+  assert.deepEqual(await store.services(), [first.service]);
+  assert.deepEqual(await store.list({ limit: 2, search: '/retry' }), []);
+  assert.equal((await store.list({ limit: 2 })).length, 2);
+  await store.put(third);
+  assert.equal(await store.get(first.id), undefined);
+  assert.deepEqual(await store.get(second.id), second);
+  assert.deepEqual(await store.get(third.id), third);
+});
