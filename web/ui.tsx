@@ -41,7 +41,15 @@ export function Method({ name }: { name: string }) {
   return <span className={'method ' + name}>{name}</span>;
 }
 
-export function CopyButton({ value, label = 'Copy' }: { value: string; label?: string }) {
+export function CopyButton({
+  value,
+  label = 'Copy',
+  icon,
+}: {
+  value: string;
+  label?: string;
+  icon?: ReactNode;
+}) {
   const [state, set] = useState('');
   return (
     <button
@@ -58,7 +66,7 @@ export function CopyButton({ value, label = 'Copy' }: { value: string; label?: s
         setTimeout(() => set(''), 1600);
       }}
     >
-      {state === 'Copied' ? <Check size={15} /> : <Copy size={15} />}
+      {state === 'Copied' ? <Check size={15} /> : (icon ?? <Copy size={15} />)}
       {state && (
         <span role="status" className="toast">
           {state}

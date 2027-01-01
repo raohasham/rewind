@@ -93,7 +93,8 @@ test(
     assert.equal((await store.list({ limit: 10, search: row.traceId })).length, 1);
     const older = { ...sample(), startedAt: '2020-01-01T00:00:00.000Z' };
     await store.put(older);
-    await store.put({ ...older, id: randomUUID() });
+    await store.put({ ...older, id: randomUUID(), path: '/refund/' + row.id });
+    assert.deepEqual(await store.list({ limit: 10, search: row.id.toUpperCase() }), [summary]);
     const [first] = await store.list({ limit: 1, cursor: summary });
     const [second] = await store.list({ limit: 1, cursor: first });
     assert.notEqual(first!.id, second!.id);

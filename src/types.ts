@@ -63,6 +63,7 @@ export interface Filter {
   limit: number;
 }
 export interface Store {
+  ready?(): Promise<void>;
   put(record: Recording): Promise<void>;
   get(id: string): Promise<Recording | undefined>;
   list(filter: Filter): Promise<Summary[]>;

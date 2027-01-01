@@ -38,6 +38,9 @@ jobs:
         run: |
           docker build --target runner -t rewind-runner:ci .
           TEST_REPLAY_IMAGE=rewind-runner:ci node --import tsx --test test/docker.test.ts
+          docker build --target console -t rewind-console:local .
+          npm run test:deploy
+          REQUESTS=1000 CONCURRENCY=20 MAX_PENDING=1024 REQUIRE_ALL=1 npm run load
           npx playwright install --with-deps chromium
           npm run e2e
           npm pack --dry-run

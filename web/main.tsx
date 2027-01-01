@@ -11,6 +11,9 @@ import {
   ArrowLeft,
   BookOpen,
   Box,
+  Download,
+  Link2,
+  Eye,
   ChartNoAxesGantt,
   Check,
   ChevronDown,
@@ -32,7 +35,11 @@ import type { Recording, Summary, Comparison, ResponseSnapshot } from '../src/ty
 import { Timeline } from './timeline.js';
 import { Body, Code, CopyButton, Method, Modal, ms, Select, Status, time } from './ui.js';
 
-type Config = { services: string[]; targets: { version: string; service?: string }[] };
+type Config = {
+  role: 'operator' | 'viewer';
+  services: string[];
+  targets: { version: string; service?: string }[];
+};
 type Page = { rows: Summary[]; more: boolean };
 let token = sessionStorage.getItem('rewind.token') ?? '';
 async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -139,21 +146,25 @@ const statuses = {
   '5': '5xx · Server error',
 };
 function Explorer({ config }: { config: Config }) {
+  const [linked] = useState(() =>
+    /^#[0-9a-f-]{36}$/i.test(location.hash) ? location.hash.slice(1) : '',
+  );
   const [service, setService] = useState(config.services.length === 1 ? config.services[0]! : '');
-  const [minutes, setMinutes] = useState(token ? '60' : '0'),
+  const [minutes, setMinutes] = useState(token && !linked ? '60' : '0'),
     [status, setStatus] = useState(''),
     [method, setMethod] = useState('');
-  const [search, setSearch] = useState(''),
+  const [search, setSearch] = useState(linked),
     [filters, setFilters] = useState(false),
     [guide, setGuide] = useState(false);
-  const [live, setLive] = useState(true),
+  const [live, setLive] = useState(!linked),
     [refresh, update] = useState(0);
   const [page, setPage] = useState<Page>(),
     [id, setId] = useState(''),
     [record, setRecord] = useState<Recording>();
+  const [retry, retryDetail] = useState(0);
   const [error, setError] = useState(''),
     [detailError, setDetailError] = useState(''),
-    [mobile, setMobile] = useState(false);
+    [mobile, setMobile] = useState(!!linked);
   const [busy, setBusy] = useState(false);
   const query = useRef<HTMLInputElement>(null);
   const filter = new URLSearchParams({ search, service, method, status, minutes }).toString();
@@ -183,7 +194,10 @@ function Explorer({ config }: { config: Config }) {
       setHistory([]);
       setCursor('');
     }
+    let fetching = false;
     async function fetchPage() {
+      if (fetching) return;
+      fetching = true;
       setBusy(true);
       try {
         const result = await api<Page>(
@@ -197,6 +211,7 @@ function Explorer({ config }: { config: Config }) {
       } catch (e) {
         if (!controller.signal.aborted) setError((e as Error).message);
       } finally {
+        fetching = false;
         if (!controller.signal.aborted) setBusy(false);
       }
     }
@@ -219,12 +234,14 @@ function Explorer({ config }: { config: Config }) {
     if (!id) return;
     const controller = new AbortController();
     api<Recording>('requests/' + id, { signal: controller.signal })
-      .then(setRecord)
+      .then((value) => {
+        if (!controller.signal.aborted) setRecord(value);
+      })
       .catch((e) => {
         if (!controller.signal.aborted) setDetailError(e.message);
       });
     return () => controller.abort();
-  }, [id]);
+  }, [id, retry]);
   const count = Number(!!method) + Number(!!status);
   const last = page?.rows.at(-1);
   return (
@@ -246,7 +263,7 @@ function Explorer({ config }: { config: Config }) {
           />
           <div className="grow" />
           <button
-            className={'live ' + (live ? 'on' : '')}
+            className={'live ' + (live && !error ? 'on' : '')}
             onClick={() => {
               setLive(!live);
               if (!live) {
@@ -257,7 +274,7 @@ function Explorer({ config }: { config: Config }) {
             title={live ? 'Pause updates' : 'Resume live updates'}
           >
             <i />
-            {live ? 'Live' : 'Paused'}
+            {live ? (error ? 'Retrying' : 'Live') : 'Paused'}
             {live ? <Pause /> : <Play />}
           </button>
           <span className="separator right" />
@@ -368,6 +385,7 @@ function Explorer({ config }: { config: Config }) {
                     aria-pressed={row.id === id}
                     onClick={() => {
                       setId(row.id);
+                      setLive(false);
                       setMobile(true);
                     }}
                   >
@@ -436,11 +454,17 @@ function Explorer({ config }: { config: Config }) {
               All requests
             </button>
             {detailError ? (
-              <div className="empty">{detailError}</div>
+              <div className="empty" role="alert">
+                {detailError}
+                <button className="link" onClick={() => retryDetail((n) => n + 1)}>
+                  Retry request
+                </button>
+              </div>
             ) : record ? (
               <Details
                 key={record.id}
                 record={record}
+                viewer={config.role === 'viewer'}
                 targets={config.targets
                   .filter((t) => !t.service || t.service === record.service)
                   .map((t) => t.version)}
@@ -456,8 +480,9 @@ function Explorer({ config }: { config: Config }) {
       {guide && (
         <Modal title="Using Rewind" close={() => setGuide(false)}>
           <p>
-            Search by path, request ID or trace ID. Press <kbd>/</kbd> to focus search. Pause live
-            updates to keep a request in view.
+            Select a request to pause live updates. Copy a link to reopen it, or download the
+            sanitized recording for offline replay. Treat downloads as sensitive. Search by path,
+            request ID or trace ID. Press <kbd>/</kbd> to focus search.
           </p>
           <h3>Inspect a span</h3>
           <p>
@@ -487,7 +512,23 @@ const tabs = [
   ['Response', ArrowDownLeft],
   ['Compare', GitCompareArrows],
 ] as const;
-function Details({ record: r, targets }: { record: Recording; targets: string[] }) {
+function download(record: Recording) {
+  const link = document.createElement('a');
+  link.download = record.id + '.rewind.json';
+  link.href = URL.createObjectURL(new Blob([JSON.stringify(record)], { type: 'application/json' }));
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+function Details({
+  record: r,
+  targets,
+  viewer,
+}: {
+  record: Recording;
+  targets: string[];
+  viewer: boolean;
+}) {
   const [tab, setTab] = useState('Timeline'),
     [running, setRunning] = useState(false),
     [choose, setChoose] = useState(false);
@@ -522,25 +563,32 @@ function Details({ record: r, targets }: { record: Recording; targets: string[] 
           <h2 title={r.path}>{r.path}</h2>
           <Status code={r.status} long />
           <div className="grow" />
-          <div className="split">
-            <button
-              className="primary"
-              disabled={!version || running || r.incomplete || !!r.request.omitted}
-              title={version ? 'Replay on ' + version : 'No configured builds'}
-              onClick={replay}
-            >
-              {running ? <LoaderCircle className="spin" /> : <Play fill="currentColor" />}
-              {running ? 'Running' : 'Replay'}
-            </button>
-            <button
-              className="primary arrow"
-              aria-label="Choose replay build"
-              disabled={running || r.incomplete || !!r.request.omitted}
-              onClick={() => setChoose(true)}
-            >
-              <ChevronDown />
-            </button>
-          </div>
+          {viewer ? (
+            <span className="readOnly">
+              <Eye />
+              Read only
+            </span>
+          ) : (
+            <div className="split">
+              <button
+                className="primary"
+                disabled={!version || running || r.incomplete || !!r.request.omitted}
+                title={version ? 'Replay on ' + version : 'No configured builds'}
+                onClick={replay}
+              >
+                {running ? <LoaderCircle className="spin" /> : <Play fill="currentColor" />}
+                {running ? 'Running' : 'Replay'}
+              </button>
+              <button
+                className="primary arrow"
+                aria-label="Choose replay build"
+                disabled={running || r.incomplete || !!r.request.omitted}
+                onClick={() => setChoose(true)}
+              >
+                <ChevronDown />
+              </button>
+            </div>
+          )}
         </div>
         <div className="metadata">
           <span>
@@ -562,15 +610,32 @@ function Details({ record: r, targets }: { record: Recording; targets: string[] 
             Trace {r.traceId.slice(0, 8)}
             <CopyButton label="Copy trace ID" value={r.traceId} />
           </span>
+          <span className="recordTools">
+            <CopyButton
+              label="Copy recording link"
+              icon={<Link2 />}
+              value={location.origin + location.pathname + '#' + r.id}
+            />
+            <button
+              className="icon"
+              title="Download sanitized recording"
+              aria-label="Download sanitized recording"
+              onClick={() => download(r)}
+            >
+              <Download />
+            </button>
+          </span>
         </div>
       </div>
       <div className="tabs">
-        {tabs.map(([name, Icon]) => (
-          <button key={name} aria-pressed={tab === name} onClick={() => setTab(name)}>
-            <Icon />
-            {name}
-          </button>
-        ))}
+        {tabs
+          .filter(([name]) => !viewer || name !== 'Compare')
+          .map(([name, Icon]) => (
+            <button key={name} aria-pressed={tab === name} onClick={() => setTab(name)}>
+              <Icon />
+              {name}
+            </button>
+          ))}
       </div>
       {(r.incomplete || r.request.omitted) && (
         <p className="notice">Capture incomplete. Replay is disabled for this recording.</p>

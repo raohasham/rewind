@@ -12,6 +12,10 @@ import type { Recording, ResponseSnapshot } from './types.js';
 
 const write = process.stdout.write.bind(process.stdout);
 process.stdout.write = () => true;
+// Application code must not inherit secrets from the image or host environment.
+for (const key of Object.keys(process.env)) delete process.env[key];
+process.env.NODE_ENV = 'test';
+process.env.TZ = 'UTC';
 process.env.REWIND_REPLAY = '1';
 let violation = false;
 function deny(): never {

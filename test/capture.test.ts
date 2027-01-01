@@ -222,3 +222,23 @@ test('disabled sampling and throwing capture policies do not interfere with hand
   assert.equal(broken.stats().dropped, 1);
   assert.deepEqual(await store.list({ limit: 10 }), []);
 });
+
+test('sensitive aliases and embedded credentials are masked even inside allowed values', () => {
+  const secret = 'leak-check';
+  const data = {
+    'access-key': secret,
+    ｐａｓｓｗｏｒｄ: secret,
+    url: 'https://cdn.example/file?X-Amz-Signature=' + secret,
+    message: '{"apiKey":"' + secret + '"}',
+    note: '-----BEGIN PRIVATE KEY-----' + secret,
+  };
+  assert.doesNotMatch(JSON.stringify(snapshot(data, Object.keys(data))), /leak-check/);
+  for (const url of [
+    '/api-key/' + secret,
+    '/reset/' + secret,
+    '/v1/user%2540' + secret,
+    '/items?url=https%3A%2F%2Fdemo.invalid%3Ftoken%3D' + secret,
+  ]) {
+    assert.doesNotMatch(safeUrl(url, ['url']), /leak-check/);
+  }
+});

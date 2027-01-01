@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
@@ -74,7 +75,8 @@ test('signed-in console shows JSON null and keeps absent legacy payloads distinc
     jsonNull: true,
   };
   await store.put(row);
-  const server = createConsole({ store, token }).listen(0, '127.0.0.1');
+  const viewerToken = randomBytes(32).toString('hex');
+  const server = createConsole({ store, token, viewerToken }).listen(0, '127.0.0.1');
   await once(server, 'listening');
   try {
     await page.goto('http://127.0.0.1:' + (server.address() as AddressInfo).port);
@@ -92,11 +94,38 @@ test('signed-in console shows JSON null and keeps absent legacy payloads distinc
     await page.locator('.tabs').getByText('Response').click();
     await expect(page.locator('.content code').first()).toHaveText('null');
     await expect(page.locator('.content')).not.toContainText('No body recorded.');
+    const received = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Download sanitized recording' }).click();
+    const file = await received;
+    expect(file.suggestedFilename()).toBe(row.id + '.rewind.json');
+    expect(JSON.parse(await readFile(await file.path(), 'utf8'))).toEqual(row);
     await page.getByRole('button', { name: 'Sign out' }).click();
     await expect(input).toBeVisible();
     await expect(page.locator('.row')).toHaveCount(0);
+    await page.goto(page.url() + '#' + row.id);
+    await input.fill(viewerToken);
+    await page.getByRole('button', { name: 'Connect' }).click();
+    await expect(page.getByText('Read only')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Replay', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('textbox')).toHaveValue(row.id);
+    await expect(page.getByText('Paused', { exact: true })).toBeVisible();
   } finally {
     server.close();
     server.closeAllConnections();
   }
+});
+
+test('an interrupted detail request can be retried without losing the selected recording', async ({
+  page,
+}) => {
+  await page.route(
+    '**/api/requests/*',
+    (route) => route.fulfill({ status: 503, json: { error: 'Recording service unavailable.' } }),
+    { times: 1 },
+  );
+  await page.goto('/');
+  await expect(page.getByRole('alert')).toContainText('Recording service unavailable.');
+  await page.getByRole('button', { name: 'Retry request' }).click();
+  await expect(page.locator('.summary')).toContainText('/v1/checkout');
+  await expect(page.getByText('POST api.stripe.com', { exact: true })).toBeVisible();
 });

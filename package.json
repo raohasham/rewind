@@ -1,6 +1,6 @@
 {
   "name": "@rewind-api/express",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Record, inspect and replay Express requests with PostgreSQL and fetch fixtures",
   "type": "module",
   "engines": {
@@ -21,7 +21,8 @@
   },
   "files": [
     "dist/src",
-    "dist/web"
+    "dist/web",
+    "docs"
   ],
   "repository": "github:raohasham/rewind",
   "scripts": {
@@ -33,7 +34,9 @@
     "start": "node dist/src/cli.js serve",
     "migrate": "node dist/src/cli.js migrate",
     "format": "prettier --write .",
-    "prepack": "npm run build"
+    "prepack": "npm run build",
+    "load": "tsc -p tsconfig.build.json && node scripts/load.mjs",
+    "test:deploy": "node scripts/deployment-test.mjs"
   },
   "dependencies": {
     "@opentelemetry/api": "1.9.0",

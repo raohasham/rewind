@@ -8,7 +8,16 @@ import type { Filter, Store } from './types.js';
 
 export { compare, replay, type Target } from './replay.js';
 
-interface ConsoleOptions {
+export interface AuditEvent {
+  action: 'denied' | 'inspect' | 'replay';
+  role: 'anonymous' | 'viewer' | 'operator';
+  status: number;
+  recordingId?: string;
+  version?: string;
+}
+export interface ConsoleOptions {
+  viewerToken?: string;
+  onAudit?: (event: AuditEvent) => void;
   store: Store;
   token: string;
   targets?: Target[];
@@ -48,7 +57,15 @@ function filters(query: express.Request['query']): Filter {
     since: minutes ? new Date(Date.now() - minutes * 60000).toISOString() : undefined,
   };
 }
-export function createConsole({ store, token, targets = [] }: ConsoleOptions) {
+export function createConsole({
+  store,
+  token,
+  viewerToken,
+  onAudit,
+  targets = [],
+}: ConsoleOptions) {
+  if (viewerToken !== undefined && (viewerToken.length < 32 || viewerToken === token))
+    throw new Error('Use a distinct REWIND_VIEWER_TOKEN of at least 32 characters');
   if (!token || token.length < 32) throw new Error('REWIND_TOKEN must be at least 32 characters');
   if (
     !Array.isArray(targets) ||
@@ -79,6 +96,28 @@ export function createConsole({ store, token, targets = [] }: ConsoleOptions) {
       strictTransportSecurity: process.env.NODE_ENV === 'production',
     }),
   );
+  // Probes never expose database errors or recordings. Coalesce concurrent checks.
+  app.get('/health/live', (_req, res) => {
+    res.set('Cache-Control', 'no-store').sendStatus(200);
+  });
+  let probe: Promise<boolean> | undefined;
+  let expires = 0;
+  app.get('/health/ready', async (_req, res) => {
+    if (!probe || Date.now() > expires) {
+      expires = Infinity;
+      probe = Promise.resolve()
+        .then(async () => {
+          if (store.ready) await store.ready();
+          else await store.list({ limit: 1 });
+          return true;
+        })
+        .catch(() => false)
+        .finally(() => {
+          expires = Date.now() + 1000;
+        });
+    }
+    res.set('Cache-Control', 'no-store').sendStatus((await probe) ? 200 : 503);
+  });
   const api = express.Router();
   app.use('/api', api);
   api.use((_req, res, next) => {
@@ -87,10 +126,31 @@ export function createConsole({ store, token, targets = [] }: ConsoleOptions) {
   });
   api.use(rateLimit({ limit: 240, windowMs: 60000, standardHeaders: true, legacyHeaders: false }));
   const secret = Buffer.from('Bearer ' + token);
+  const viewer = viewerToken ? Buffer.from('Bearer ' + viewerToken) : undefined;
   api.use((req, res, next) => {
     const received = Buffer.from(req.headers.authorization ?? '');
-    if (received.length !== secret.length || !timingSafeEqual(received, secret)) {
+    const matches = (key: Buffer) =>
+      key.length === received.length && timingSafeEqual(received, key);
+    const role = matches(secret) ? 'operator' : viewer && matches(viewer) ? 'viewer' : 'anonymous';
+    res.locals.role = role;
+    if (onAudit)
+      res.once('finish', () => {
+        const { action, recordingId, version } = res.locals;
+        if (!action) return;
+        try {
+          onAudit({ action, role, status: res.statusCode, recordingId, version });
+        } catch {
+          /* Audit sink failures must not crash the console. */
+        }
+      });
+    if (role === 'anonymous') {
+      res.locals.action = 'denied';
       res.status(401).json({ error: 'Enter a valid access token.' });
+      return;
+    }
+    if (role === 'viewer' && !['GET', 'HEAD'].includes(req.method)) {
+      res.locals.action = 'denied';
+      res.status(403).json({ error: 'This token grants read-only access.' });
       return;
     }
     next();
@@ -98,7 +158,11 @@ export function createConsole({ store, token, targets = [] }: ConsoleOptions) {
   api.get('/config', async (_req, res) => {
     res.json({
       services: await store.services(),
-      targets: targets.map(({ version, service }) => ({ version, service })),
+      role: res.locals.role,
+      targets:
+        res.locals.role === 'operator'
+          ? targets.map(({ version, service }) => ({ version, service }))
+          : [],
     });
   });
   api.get('/requests', async (req, res) => {
@@ -106,6 +170,8 @@ export function createConsole({ store, token, targets = [] }: ConsoleOptions) {
     res.json({ rows: rows.slice(0, 50), more: rows.length > 50 });
   });
   api.get('/requests/:id', async (req, res) => {
+    res.locals.action = 'inspect';
+    if (uuid.test(req.params.id)) res.locals.recordingId = req.params.id;
     const record = uuid.test(req.params.id) ? await store.get(req.params.id) : undefined;
     if (!record) {
       res.status(404).json({ error: 'Recording not found.' });
@@ -119,12 +185,15 @@ export function createConsole({ store, token, targets = [] }: ConsoleOptions) {
     rateLimit({ limit: 20, windowMs: 60000 }),
     express.json({ limit: '1kb' }),
     async (req, res) => {
+      res.locals.action = 'replay';
       const target = targets.find((t) => t.version === req.body?.version);
       if (!target) {
         res.status(400).json({ error: 'Unknown replay target.' });
         return;
       }
+      res.locals.version = target.version;
       const id = req.params.id;
+      if (typeof id === 'string' && uuid.test(id)) res.locals.recordingId = id;
       const record = typeof id === 'string' && uuid.test(id) ? await store.get(id) : undefined;
       if (!record) {
         res.status(404).json({ error: 'Recording not found.' });

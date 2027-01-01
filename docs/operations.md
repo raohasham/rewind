@@ -2,9 +2,9 @@
 
 ## Boundaries
 
-Rewind is a self-hosted, single-trust-domain debugger. Each console token grants access to every recording and configured replay target in that console. Separate environments and tenants into independent databases and consoles. Keep the console private. Use a TLS reverse proxy, organizational authentication and access logs that exclude request bodies, authorization headers and query strings. The console stores its bearer token in the browser tab's session storage. Sign out on shared machines.
+Rewind is a self-hosted, single-trust-domain debugger. Both tokens can view and download every recording. Only the operator token (`REWIND_TOKEN`) can list and invoke configured replay targets. Set a different `REWIND_VIEWER_TOKEN` to allow read-only access. Both secrets must contain at least 32 characters. Separate environments and tenants into independent databases and consoles. Keep the console private. Use a TLS reverse proxy, organizational authentication and access logs that exclude request bodies, authorization headers and query strings. The console stores its bearer token in the browser tab's session storage. Sign out on shared machines.
 
-The Express process only needs a recording database URL. Give the console a different, read-only database role. Keep database credentials out of replay builds. Use encrypted connections to remote PostgreSQL with a verified CA, encrypted volumes and equivalent safeguards for backups. Run migrations once under a schema owner. A typical permission split for pre-created roles is
+The Express process only needs a recording database URL. Give the console a different, read-only database role. Keep database credentials out of replay builds. Use encrypted connections to remote PostgreSQL with a verified CA, encrypted volumes and equivalent safeguards for backups. Run migrations once under a schema owner. Use the following permissions for pre-created roles.
 
 ```sql
 GRANT USAGE ON SCHEMA public TO rewind_writer, rewind_reader, rewind_retention;
@@ -14,7 +14,35 @@ GRANT SELECT ON rewind_recordings TO rewind_reader;
 GRANT SELECT, DELETE ON rewind_recordings TO rewind_retention;
 ```
 
-Configure a trusted search path and restrict schema creation. Keep recording tables separate from application tables. The startup migration is idempotent. The current schema stores a small indexed summary and a JSONB recording per request. List results use descending time and UUID cursors. Search uses case-insensitive substring matching, so narrow the time and service on large datasets.
+Configure a trusted search path and restrict schema creation. Keep recording tables separate from application tables. The startup migration is idempotent. The current schema stores a small indexed summary and a JSONB recording per request. List results use descending time and UUID cursors. Full recording IDs use the primary key. Other searches use case-insensitive substring matching, so narrow the time and service on large datasets.
+
+## Single-host deployment
+
+This Compose stack serves the inspection console on `127.0.0.1:3300` and PostgreSQL 17 on `127.0.0.1:55433`. An initialization job creates a dedicated schema table and separate writer, reader and retention logins. The non-root console has a read-only filesystem and only the reader login. Use the downloaded recording on a separate [replay host](#isolation-modes).
+
+From a fresh checkout, use a clean shell with Node 22.18+ or 24 and Docker Compose v2. Exported shell variables override Compose file values. Keep this environment separate from the demo and development setup.
+
+```sh
+node scripts/init-deploy.mjs
+docker build --target console -t rewind-console:local .
+docker compose --env-file .env.deploy -f compose.deploy.yaml up -d --wait --no-build
+curl -fsS http://127.0.0.1:3300/health/ready
+```
+
+The generator creates `.env.deploy` once with mode 0600. Store it securely, back it up separately and keep it out of source control. A new file will not reset an existing database administrator password. Docker administrators can read container environments. Use a managed secret store for a shared environment. Avoid printing resolved Compose configuration in logs.
+
+1. Give the host API only its writer connection string via `REWIND_DATABASE_URL`. Replace the placeholder in `postgres://rewind_writer:<WRITER_PASSWORD>@127.0.0.1:55433/rewind` with the generated writer password. Keep the other secrets out of the API environment.
+2. Visit the loopback console or put it behind an authenticated TLS proxy. Use the viewer token for ordinary inspection. To rotate console tokens, update the secrets and recreate the console with the same Compose command.
+3. Schedule `docker compose --env-file .env.deploy -f compose.deploy.yaml run --rm --no-deps prune` daily. The default retention window is seven days. The prune service runs only on demand.
+4. Back up the database and test a restore to a separate instance before relying on the recordings. To upgrade, build the new console image, repeat the startup command and verify readiness and a new capture. To stop, use `docker compose --env-file .env.deploy -f compose.deploy.yaml down`. Keep the named volume. Deleting it erases recordings.
+
+This is a single host with one database. For high availability, use a managed PostgreSQL service with tested backups and failover. Run migrations with its owner credentials and the console with reader credentials.
+
+## Health and audit logs
+
+`GET /health/live` checks the HTTP process. `GET /health/ready` verifies the store can read the recording table and returns 503 when unavailable. These unauthenticated endpoints return only a status and share readiness results for one second. Use liveness for process restarts and readiness for traffic routing.
+
+The CLI logs JSON events for access denials, individual recording reads and replay requests handled by the console. Events include time, action, role, HTTP status and, when available, recording ID and build version. The embedded console accepts an `onAudit` callback. Downloads use data already fetched by the browser. A read event cannot distinguish viewing from saving. Shared tokens identify roles. Keep individual user attribution at your identity gateway.
 
 ## Capture policy
 
@@ -39,16 +67,16 @@ The recorder emits an internal request span and client spans using `@opentelemet
 ## Production rollout
 
 1. Start in staging. Compare a sample of persisted JSON against your privacy policy and check real baseline replays. Test that a database outage leaves the API serving requests.
-2. Set a low sample rate and measure handler latency, memory, write throughput and storage growth under representative traffic. Check `recorder.stats()` for pending, written and dropped totals. Writes are asynchronous and best effort. Process termination can lose queued captures. No automatic retries are made.
+2. Set a low sample rate and measure handler latency, memory, write throughput and storage growth under representative traffic. Check `recorder.stats()` for pending, written and dropped totals. Writes are asynchronous and best effort. Process termination can lose queued captures. The PostgreSQL store groups writes for 4 ms and uses four queues. Each holds at most 4,096 rows and 8 MiB of serialized values, including active writes. Batches target 32 rows or 1 MiB. A larger single recording is sent alone. Each queue retries transient database failures twice with jitter, then rejects work for 1.5 seconds. Repeated IDs preserve the first successful write. A prolonged outage drops captures. Alert on `onDrop` counts by reason and check [measured capacity](performance.md).
 3. Set a retention policy. Run `node dist/src/cli.js prune 7` daily with the retention role for a seven-day window. It removes older rows in batches of 1,000. Schedule backup expiry and delete offline exports separately.
-4. Rotate `REWIND_TOKEN` by replacing the secret and restarting the console. Use at least 32 random characters. The API rate limit is 240 requests per minute per peer IP and 20 replays per minute. At most two replay workers run per console. Behind a proxy, callers may share a limit. Use additional identity-based limits at the gateway.
+4. Rotate both console tokens by replacing their secrets and restarting the console. Use at least 32 random characters. The API rate limit is 240 requests per minute per peer IP and 20 replays per minute. At most two replay workers run per console. Behind a proxy, callers may share a limit. Use additional identity-based limits at the gateway.
 5. Stop HTTP ingress and drain requests before calling `recorder.close()`. The recorder flushes completed requests and ends its owned connection pool. `recorder.flush()` waits for writes queued at invocation.
 
 The default CLI binds to `127.0.0.1:3000`. Set `HOST` and `PORT` deliberately. Build a non-root console image with `docker build --target console -t rewind-console .` and pass database and token settings from your secret manager. Use this image for inspection. It has no Docker client or daemon socket. Run isolated replay from a dedicated trusted runner host. A Docker socket grants broad host control and should stay outside a web-facing container.
 
 ## Replay fidelity
 
-A target is a server-configured build with a unique version, module path and optional service constraint. The browser can choose its version only. The default export must be an Express app with no listener, startup connections, schedulers or irreversible initialization. `REWIND_REPLAY=1` is set before the module loads. The recorder then passes requests through. Supply synthetic authentication in a dedicated replay entry point if your app requires it. Never trust a request header to enable such a mode.
+A target is a server-configured build with a unique version, module path and optional service constraint. The browser can choose its version only. The default export must be an Express app with no listener, startup connections, schedulers or irreversible initialization. `REWIND_REPLAY=1` is set before the module loads. The worker clears inherited environment variables before loading the application and sets only `NODE_ENV=test`, `TZ=UTC` and `REWIND_REPLAY=1`. The recorder then passes requests through. Supply synthetic authentication in a dedicated replay entry point if your app requires it. Never trust a request header to enable such a mode.
 
 - The worker injects method, sanitized path, JSON content type and sanitized JSON. Original credentials are never forwarded. Authenticated behavior may diverge.
 - It matches pg calls by invocation order, normalized SQL text and parameter count. Bind values are excluded. Changing a bind value alone cannot be detected. Only command, row count and JSON-compatible result rows are reproduced. Native type parsers, transaction sessions, streams and callbacks are outside this adapter.

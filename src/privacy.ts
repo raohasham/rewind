@@ -3,12 +3,22 @@ import type { HeadersMap, Json, Snapshot } from './types.js';
 export const MASK = '[REDACTED]';
 export const MAX_BYTES = 32 * 1024;
 const sensitive =
-  /pass(word|wd|phrase)?|secret|token|cookie|authorization|apikey|credential|privatekey|session|signature|bearer|creditcard|cardnumber|cvv|cvc|ssn|email|phone|address|dob|pin$|otp$|^key$|^auth$|^codeverifier$/i;
+  /pass(word|wd|phrase)?|secret|token|cookie|authorization|apikey|credential|privatekey|signingkey|accesskey|clientkey|recoverycode|session|signature|bearer|creditcard|cardnumber|securitycode|routingnumber|bankaccount|cvv|cvc|ssn|email|phone|address|dob|pin$|otp$|^key$|^auth$|^codeverifier$/i;
 
+function restricted(key: string) {
+  return sensitive.test(key.normalize('NFKC').replace(/[^a-z0-9]/gi, ''));
+}
 export function allowed(key: string, fields: string[]) {
-  return fields.includes(key) && !sensitive.test(key.replace(/[^a-z0-9]/gi, ''));
+  return fields.includes(key) && !restricted(key);
 }
 function visible(value: string) {
+  // An allowed field can still contain a signed URL, a forwarded credential or a key.
+  if (
+    /(?:token|password|api[-_]?key|secret|signature|session|authorization|cookie|x-amz-credential)["']?\s*(?:[=:]|%3d)|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:gh[pousr]_|github_pat_|xox[baprs]-|ASIA)[\w-]{8,}/i.test(
+      value,
+    )
+  )
+    return MASK;
   return /@|\b(?:bearer|basic)\s+\S+|\beyJ[\w-]+\.[\w-]+\.|\b(?:sk[-_]|ghp_|AKIA)[a-z\d_-]{10,}|(?:\d[ -]?){13,19}/i.test(
     value,
   )
@@ -32,7 +42,13 @@ export function snapshot(input: unknown, fields: string[]): Snapshot {
       for (const key in value) {
         if (!Object.hasOwn(value, key)) continue;
         remaining -= key.length + 3;
-        if (remaining < 0 || key.length > 128 || visible(key) === MASK || key.includes('\0'))
+        if (
+          remaining < 0 ||
+          key.length > 128 ||
+          visible(key) === MASK ||
+          key.includes('\0') ||
+          !key.isWellFormed()
+        )
           throw new RangeError();
         out[key] = allowed(key, fields)
           ? visit((value as Record<string, unknown>)[key], depth + 1, true)
@@ -46,7 +62,7 @@ export function snapshot(input: unknown, fields: string[]): Snapshot {
       return Math.abs(value) < 1e12 ? value : MASK;
     if (typeof value === 'string') {
       remaining -= value.length;
-      if (remaining < 0 || value.includes('\0')) throw new RangeError();
+      if (remaining < 0 || value.includes('\0') || !value.isWellFormed()) throw new RangeError();
       return visible(value);
     }
     return MASK;
@@ -108,7 +124,8 @@ export function safeUrl(raw: string, fields: string[], external = false) {
         const previous = decodeURIComponent(parts[index - 1] ?? '');
         if (
           /^(?:reset|verify|invite|login|magic-link)$/i.test(previous) ||
-          sensitive.test(previous) ||
+          restricted(previous) ||
+          /%[\da-f]{2}|[\\/]/i.test(decoded) ||
           visible(decoded) === MASK ||
           decoded.length > 64 ||
           /^[\w-]{28,}$/.test(decoded)
@@ -119,7 +136,8 @@ export function safeUrl(raw: string, fields: string[], external = false) {
       .join('/');
     const query = new URLSearchParams();
     for (const [key, value] of url.searchParams) {
-      if (visible(key) === MASK || key.length > 128 || key.includes('\0')) return '/[OMITTED]';
+      if (visible(key) === MASK || key.length > 128 || key.includes('\0') || !key.isWellFormed())
+        return '/[OMITTED]';
       query.append(key, allowed(key, fields) ? visible(value) : MASK);
     }
     return (external ? url.origin : '') + path + (query.size ? '?' + query : '');

@@ -169,3 +169,16 @@ test('replay accepts an empty 202 dependency response and still rejects text', a
   assert.equal(result.unused, 0);
   await assert.rejects(replay(await recording('text'), build), /Blocked/);
 });
+
+test('production fails closed without a container and cannot select a mismatched service', async () => {
+  const prior = process.env.NODE_ENV;
+  try {
+    process.env.NODE_ENV = 'production';
+    await assert.rejects(replay(sample(), target), /network-isolated/);
+    await assert.rejects(replay(sample(), { ...target, service: 'payments' }), /does not match/);
+    await assert.rejects(replay(sample(), { ...target, image: '--invalid' }), /Invalid image/);
+  } finally {
+    if (prior === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prior;
+  }
+});

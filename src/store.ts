@@ -1,6 +1,8 @@
 import pg from 'pg';
+import { BatchWriter } from './writer.js';
 import type { Filter, Recording, Store, Summary } from './types.js';
 
+const recordingId = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const schema = `
 CREATE TABLE IF NOT EXISTS rewind_recordings (
   id uuid PRIMARY KEY,
@@ -23,6 +25,25 @@ export function summarize(record: Recording): Summary {
 
 export class PostgresStore implements Store {
   private readonly pool: pg.Pool;
+  private closing?: Promise<void>;
+  // The same recording always reaches the same queue, including after an ambiguous commit.
+  private readonly writers = Array.from(
+    { length: 4 },
+    () =>
+      new BatchWriter(async (rows) => {
+        const placeholders = rows.map(
+          (values, i) => '(' + values.map((_, j) => '$' + (i * 8 + j + 1)).join(',') + ')',
+        );
+        await this.pool.query({
+          name: 'rewind_insert_v1_' + rows.length,
+          text:
+            'INSERT INTO rewind_recordings(id,started_at,service,method,status,path,summary,recording) VALUES ' +
+            placeholders.join(',') +
+            ' ON CONFLICT(id) DO NOTHING',
+          values: rows.flat(),
+        });
+      }),
+  );
   constructor(url = process.env.REWIND_DATABASE_URL) {
     if (!url) throw new Error('Set REWIND_DATABASE_URL to a dedicated Rewind database');
     this.pool = new pg.Pool({
@@ -41,10 +62,20 @@ export class PostgresStore implements Store {
   }
   async put(record: Recording) {
     const { id, startedAt, service, method, status, path } = record;
-    await this.pool.query(
-      'INSERT INTO rewind_recordings(id,started_at,service,method,status,path,summary,recording) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(id) DO NOTHING',
-      [id, startedAt, service, method, status, path, summarize(record), record],
-    );
+    const index = (Number.parseInt(id.slice(-4), 16) || 0) % this.writers.length;
+    await this.writers[index]!.enqueue([
+      id,
+      startedAt,
+      service,
+      method,
+      status,
+      path,
+      JSON.stringify(summarize(record)),
+      JSON.stringify(record),
+    ]);
+  }
+  async ready() {
+    await this.pool.query('SELECT summary, recording FROM rewind_recordings LIMIT 0');
   }
   async get(id: string) {
     const result = await this.pool.query<{ recording: Recording }>(
@@ -61,7 +92,10 @@ export class PostgresStore implements Store {
     if (filter.method) terms.push('method=' + bind(filter.method));
     if (filter.status) terms.push('status / 100 =' + bind(filter.status));
     if (filter.since) terms.push('started_at >= ' + bind(filter.since));
-    if (filter.search) {
+    // Full IDs are used by shared links. Use the primary key even for an all-time search.
+    if (filter.search && recordingId.test(filter.search)) {
+      terms.push('id=' + bind(filter.search));
+    } else if (filter.search) {
       const query = bind(filter.search);
       terms.push(
         `(strpos(lower(path),lower(${query}))>0 OR strpos(id::text,lower(${query}))>0 OR strpos(summary->>'traceId',lower(${query}))>0)`,
@@ -95,8 +129,10 @@ export class PostgresStore implements Store {
       if (result.rowCount !== 1000) return deleted;
     }
   }
-  async close() {
-    await this.pool.end();
+  close() {
+    return (this.closing ??= Promise.all(this.writers.map((w) => w.close())).then(() =>
+      this.pool.end(),
+    ));
   }
 }
 
@@ -125,9 +161,11 @@ export class MemoryStore implements Store {
           (!f.status || Math.floor(r.status / 100) === f.status) &&
           (!f.since || r.startedAt >= f.since) &&
           (!f.search ||
-            [r.path, r.id, r.traceId].some((s) =>
-              s.toLowerCase().includes(f.search!.toLowerCase()),
-            )) &&
+            (recordingId.test(f.search)
+              ? r.id.toLowerCase() === f.search.toLowerCase()
+              : [r.path, r.id, r.traceId].some((s) =>
+                  s.toLowerCase().includes(f.search!.toLowerCase()),
+                ))) &&
           (!c || r.startedAt < c.startedAt || (r.startedAt === c.startedAt && r.id < c.id)),
       )
       .sort((a, b) => b.startedAt.localeCompare(a.startedAt) || b.id.localeCompare(a.id))

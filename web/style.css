@@ -1152,3 +1152,21 @@ dialog::backdrop {
     display: none;
   }
 }
+.metadata .recordTools {
+  margin-left: auto;
+  gap: 4px;
+}
+.recordTools .icon {
+  color: #676e80;
+  border: 1px solid var(--line);
+  height: 28px;
+  width: 30px;
+}
+.readOnly {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}

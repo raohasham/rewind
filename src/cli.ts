@@ -32,12 +32,21 @@ async function main() {
   }
   if (action === 'serve') {
     const store = new PostgresStore();
-    const app = createConsole({ store, token: process.env.REWIND_TOKEN ?? '', targets: targets() });
+    const app = createConsole({
+      store,
+      token: process.env.REWIND_TOKEN ?? '',
+      viewerToken: process.env.REWIND_VIEWER_TOKEN,
+      targets: targets(),
+      onAudit: (event) => console.log(JSON.stringify({ time: new Date().toISOString(), ...event })),
+    });
     const port = Number(process.env.PORT ?? 3000);
     const host = process.env.HOST ?? '127.0.0.1';
     const server = app.listen(port, host, () =>
       console.log(`Rewind listening at http://${host}:${port}`),
     );
+    server.headersTimeout = 10000;
+    server.requestTimeout = 15000;
+    server.keepAliveTimeout = 5000;
     for (const signal of ['SIGTERM', 'SIGINT']) {
       process.once(signal, () =>
         server.close(() => {

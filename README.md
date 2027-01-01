@@ -4,6 +4,8 @@ Rewind records an Express request, its PostgreSQL queries, and outbound fetch ca
 
 ![Rewind showing a failed checkout and the upstream card decline](docs/console.png)
 
+[Single-host deployment](docs/operations.md#single-host-deployment) · [Capture policy](docs/operations.md#capture-policy) · [Load test results](docs/performance.md) · [Replay isolation](docs/operations.md#isolation-modes)
+
 ## Try a checkout failure
 
 Use Node.js 22.18+ or 24 and npm. The demo uses synthetic recordings and two real Express handlers. It needs no database, API keys, or third-party services.
@@ -34,7 +36,7 @@ npm pack
 Keep the generated database password for subsequent starts of that volume. Store the console token in a password manager. Install the tarball from your API project. The package is ESM and uses your application's copy of `pg`.
 
 ```sh
-npm install /path/to/rewind/rewind-api-express-0.1.0.tgz express@5 pg@8
+npm install /path/to/rewind/rewind-api-express-0.2.0.tgz express@5 pg@8
 ```
 
 Pass `REWIND_DATABASE_URL` to the API process. Mount the recorder after the JSON parser and before application routes. Keep `listen()` in a separate entry point so replay can import your app.
@@ -70,11 +72,11 @@ export REWIND_TARGETS='[{"service":"orders","version":"candidate","module":"/abs
 npm start
 ```
 
-Sign in with `REWIND_TOKEN`. Send a request to your API, then select it in the console. The console polls every six seconds while visible. Press `/` to search by path, trace ID, or recording ID. On shutdown, stop accepting requests and wait for the HTTP server to drain before `await recorder.close()`.
+Sign in with `REWIND_TOKEN`. Send a request to your API, then select it in the console. For read-only access, configure a separate `REWIND_VIEWER_TOKEN` before starting the console. The console polls every six seconds while visible. Selecting a row pauses updates. Use the link icon to share the selected recording with another authorized user. Press `/` to search by path, trace ID, or recording ID. On shutdown, stop accepting requests and wait for the HTTP server to drain before `await recorder.close()`.
 
 ## Replay offline
 
-The **Request** tab includes the recording ID. Use the CLI on a trusted host with read access to the recording database. Treat exported files as sensitive and keep them out of version control.
+Use **Download sanitized recording** in the console, or copy the ID from the **Request** tab and use the CLI on a trusted host with database read access. Treat exports as sensitive and keep them out of version control.
 
 ```sh
 umask 077
@@ -114,6 +116,14 @@ For the complete integration suite, use a disposable database with permission to
 ```sh
 docker build --target runner -t rewind-runner:test .
 TEST_DATABASE_URL="$REWIND_DATABASE_URL" TEST_REPLAY_IMAGE=rewind-runner:test npm test
+```
+
+To check a fresh installation, restart PostgreSQL during capture and verify the console recovers, run the disposable deployment test. It needs Docker Compose v2. The load test compares the same Express handler with and without capture.
+
+```sh
+docker build --target console -t rewind-console:local .
+npm run test:deploy
+TEST_DATABASE_URL="$REWIND_DATABASE_URL" npm run load
 ```
 
 The PostgreSQL and Docker tests skip independently when their variables are absent. Set `CHROMIUM_PATH` to use an existing Chromium executable. The browser suite starts its own demo on port 3400.
