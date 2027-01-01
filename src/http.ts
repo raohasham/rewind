@@ -25,10 +25,12 @@ export async function readResponse(res: Response, fields: string[]): Promise<Res
     headers: headers({ 'content-type': res.headers.get('content-type') }),
   };
   if (!res.body) return { ...meta, body: null };
-  if (!meta.headers['content-type']?.endsWith('json'))
+  // Node fetch can expose a stream for an empty acknowledgement. Confirm EOF
+  // on the bounded clone before accepting a declared zero-length response.
+  const length = res.headers.get('content-length');
+  if (length !== '0' && !meta.headers['content-type']?.endsWith('json'))
     return { ...meta, body: null, omitted: 'unsupported format' };
-  if (Number(res.headers.get('content-length')) > MAX_BYTES)
-    return { ...meta, body: null, omitted: 'too large' };
+  if (Number(length) > MAX_BYTES) return { ...meta, body: null, omitted: 'too large' };
   // Read a bounded clone, without holding up application code or consuming its stream.
   const reader = res.clone().body!.getReader();
   let timedOut = false;

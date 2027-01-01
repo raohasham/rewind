@@ -133,3 +133,39 @@ test('legacy HTTP recordings without the JSON null marker still replay as empty 
   assert.equal(literal.response.status, 200);
   assert.deepEqual(literal.response.body, { requestNull: false, responseNull: true });
 });
+
+test('replay accepts an empty 202 dependency response and still rejects text', async (t) => {
+  const { default: express } = await import('express');
+  const { MemoryStore, rewind } = await import('../dist/src/index.js');
+  const { listen } = await import('./helpers.js');
+  const endpoint = await listen(
+    t,
+    express()
+      .post('/empty', (_req, res) => res.status(202).end())
+      .post('/text', (_req, res) => res.status(202).type('text').send('accepted')),
+  );
+  const store = new MemoryStore();
+  const capture = rewind({
+    store,
+    fields: ['endpoint', 'status', 'empty'],
+    captureExternalCalls: true,
+  });
+  const { default: handler } = await import(new URL('./fixtures/ack.mjs', import.meta.url).href);
+  const url = await listen(t, express().use(capture).use(handler));
+  for (const path of ['/empty', '/text']) {
+    const response = await fetch(url + '/submit?endpoint=' + encodeURIComponent(endpoint + path), {
+      method: 'POST',
+    });
+    assert.deepEqual(await response.json(), { status: 202, empty: path === '/empty' });
+  }
+  await capture.close();
+  const build = { version: 'baseline', module: 'test/fixtures/ack.mjs' };
+  const recording = async (search: string) => {
+    const [summary] = await store.list({ limit: 1, search });
+    return (await store.get(summary!.id))!;
+  };
+  const result = await replay(await recording('empty'), build);
+  assert.deepEqual(result.changes, []);
+  assert.equal(result.unused, 0);
+  await assert.rejects(replay(await recording('text'), build), /Blocked/);
+});
