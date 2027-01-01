@@ -2,6 +2,8 @@ export type Json = string | boolean | number | null | Json[] | { [key: string]: 
 export type HeadersMap = Record<string, string>;
 
 export interface Snapshot {
+  /** Explicit JSON null. Older captures also used body: null for absent bodies. */
+  jsonNull?: true;
   body: Json;
   omitted?: 'too large' | 'unsupported format' | 'incomplete';
 }

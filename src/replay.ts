@@ -1,3 +1,4 @@
+import { capturedBody } from './privacy.js';
 import { spawn } from 'node:child_process';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,7 +29,7 @@ export function compare(before: ResponseSnapshot, after: ResponseSnapshot) {
   }
   walk('/status', before.status, after.status);
   walk('/headers', before.headers, after.headers);
-  walk('/body', before.body, after.body);
+  walk('/body', capturedBody(before), capturedBody(after));
   return { changes, truncated };
 }
 const worker = fileURLToPath(new URL('./worker.js', import.meta.url));

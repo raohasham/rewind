@@ -173,6 +173,6 @@ export function Code({ data, title, raw = false }: { data: Json; title?: string;
 }
 export function Body({ value, title }: { value: Snapshot; title?: string }) {
   if (value.omitted) return <p className="note">Body omitted ({value.omitted}).</p>;
-  if (value.body === null) return <p className="note">No body recorded.</p>;
+  if (value.body === null && !value.jsonNull) return <p className="note">No body recorded.</p>;
   return <Code title={title} data={value.body} />;
 }
