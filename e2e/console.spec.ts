@@ -1,3 +1,9 @@
+import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
+import type { AddressInfo } from 'node:net';
+import { MemoryStore } from '../dist/src/index.js';
+import { createConsole } from '../dist/src/console.js';
+import { sample } from '../dist/example/seed.js';
 import { test, expect } from '@playwright/test';
 
 test('inspect SQL, filter, replay and compare both server-approved builds', async ({ page }) => {
@@ -46,4 +52,51 @@ test('mobile list and detail navigation keep the timeline on screen', async ({ p
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375);
   await page.getByRole('button', { name: 'All requests' }).click();
   await expect(page.getByRole('textbox')).toBeVisible();
+});
+
+test('demo accepts incoming links while rejecting cross-site API calls', async ({ request }) => {
+  const headers = { 'sec-fetch-site': 'cross-site' };
+  expect((await request.get('/', { headers })).status()).toBe(200);
+  expect((await request.get('/api/config', { headers })).status()).toBe(403);
+});
+
+test('signed-in console shows JSON null and keeps absent legacy payloads distinct', async ({
+  page,
+}) => {
+  const store = new MemoryStore();
+  const token = randomBytes(32).toString('hex');
+  const row = sample(1);
+  row.request = { headers: {}, body: null };
+  row.response = {
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+    body: null,
+    jsonNull: true,
+  };
+  await store.put(row);
+  const server = createConsole({ store, token }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    await page.goto('http://127.0.0.1:' + (server.address() as AddressInfo).port);
+    const input = page.getByLabel('Access token');
+    await input.fill('incorrect');
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Connect' }).click();
+    await expect(page.getByRole('alert')).toContainText('Enter a valid access token.');
+    await input.fill(token);
+    await page.getByRole('button', { name: 'Connect' }).click();
+    await expect(page.getByRole('button', { name: 'Replay', exact: true })).toBeDisabled();
+    await page.reload();
+    await page.locator('.tabs').getByText('Request').click();
+    await expect(page.locator('.content')).toContainText('No body recorded.');
+    await page.locator('.tabs').getByText('Response').click();
+    await expect(page.locator('.content code').first()).toHaveText('null');
+    await expect(page.locator('.content')).not.toContainText('No body recorded.');
+    await page.getByRole('button', { name: 'Sign out' }).click();
+    await expect(input).toBeVisible();
+    await expect(page.locator('.row')).toHaveCount(0);
+  } finally {
+    server.close();
+    server.closeAllConnections();
+  }
 });

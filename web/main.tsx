@@ -67,22 +67,23 @@ const loader = (
 );
 function App() {
   const [config, setConfig] = useState<Config>(),
-    [error, setError] = useState(''),
+    [error, setError] = useState<string>(),
     [value, setValue] = useState('');
   async function connect() {
     try {
-      setError('');
+      setError(undefined);
       setConfig(await api<Config>('config'));
       if (token) sessionStorage.setItem('rewind.token', token);
     } catch (e) {
-      setError((e as Error).message);
+      const message = (e as Error).message;
+      setError(!token && message === 'Enter a valid access token.' ? '' : message);
     }
   }
   useEffect(() => {
     void connect();
   }, []);
   if (config) return <Explorer config={config} />;
-  if (!error) return loader;
+  if (error === undefined) return loader;
   return (
     <form
       className="login panel"
@@ -101,11 +102,18 @@ function App() {
           required
           autoFocus
           value={value}
-          onChange={(e) => setValue(e.target.value)}
+          onChange={(e) => {
+            setValue(e.target.value);
+            setError('');
+          }}
           placeholder="REWIND_TOKEN"
         />
       </label>
-      {(value || !error.startsWith('Enter')) && <p className="notice">{error}</p>}
+      {error && (
+        <p className="notice" role="alert">
+          {error}
+        </p>
+      )}
       <button className="primary">
         <KeyRound />
         Connect
@@ -132,7 +140,7 @@ const statuses = {
 };
 function Explorer({ config }: { config: Config }) {
   const [service, setService] = useState(config.services.length === 1 ? config.services[0]! : '');
-  const [minutes, setMinutes] = useState('60'),
+  const [minutes, setMinutes] = useState(token ? '60' : '0'),
     [status, setStatus] = useState(''),
     [method, setMethod] = useState('');
   const [search, setSearch] = useState(''),

@@ -11,7 +11,7 @@ const token = randomBytes(32).toString('hex');
 const app = express();
 // Only synthetic data and the two bundled example builds are reachable in this demo.
 app.use((req, res, next) => {
-  if (req.headers['sec-fetch-site'] === 'cross-site') {
+  if (req.headers['sec-fetch-site'] === 'cross-site' && req.path.startsWith('/api/')) {
     res.sendStatus(403);
     return;
   }
